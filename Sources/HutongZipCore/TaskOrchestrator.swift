@@ -31,22 +31,10 @@ public actor TaskOrchestrator {
     }
 
     public func cancel(taskID: UUID) async throws {
-        guard let token = cancellationTokens[taskID] else {
-            return
+        if let token = cancellationTokens[taskID] {
+            token.cancel()
         }
-        token.cancel()
-
-        guard var record = try taskStore.task(id: taskID) else {
-            return
-        }
-
-        if record.state == .pending || record.state == .running {
-            guard record.state.canTransition(to: .canceled) else { return }
-            record.state = .canceled
-            record.updatedAt = Date()
-            try taskStore.update(task: record)
-            try taskStore.appendLog(taskID: taskID, entry: TaskLogEntry(message: "任务被用户取消。"))
-        }
+        try markCanceledIfNeeded(taskID: taskID, message: "任务被用户取消。")
     }
 
     @discardableResult
@@ -82,6 +70,31 @@ public actor TaskOrchestrator {
         cancellationTokens[taskID] = nil
         runtimeTasks[taskID] = nil
         try taskStore.deleteTask(taskID: taskID)
+    }
+
+    @discardableResult
+    public func recoverOrphanedTasks(updatedBefore cutoff: Date) throws -> Int {
+        let records = try taskStore.recentTasks(limit: 10_000)
+        var recoveredCount = 0
+
+        for record in records {
+            guard record.state == .pending || record.state == .running else {
+                continue
+            }
+            guard record.updatedAt <= cutoff else {
+                continue
+            }
+            if cancellationTokens[record.id] != nil || runtimeTasks[record.id] != nil {
+                continue
+            }
+            try markCanceledIfNeeded(
+                taskID: record.id,
+                message: "检测到遗留运行任务，已自动标记为已取消。"
+            )
+            recoveredCount += 1
+        }
+
+        return recoveredCount
     }
 
     private func run(taskID: UUID, token: CancellationToken) async {
@@ -218,6 +231,23 @@ public actor TaskOrchestrator {
     private func cleanup(taskID: UUID) {
         cancellationTokens[taskID] = nil
         runtimeTasks[taskID] = nil
+    }
+
+    private func markCanceledIfNeeded(taskID: UUID, message: String) throws {
+        guard var record = try taskStore.task(id: taskID) else {
+            return
+        }
+        guard record.state == .pending || record.state == .running else {
+            return
+        }
+        guard record.state.canTransition(to: .canceled) else {
+            return
+        }
+
+        record.state = .canceled
+        record.updatedAt = Date()
+        try taskStore.update(task: record)
+        try taskStore.appendLog(taskID: taskID, entry: TaskLogEntry(message: message))
     }
 
     private func taskReadableTitle(_ request: ArchiveTaskRequest) -> String {

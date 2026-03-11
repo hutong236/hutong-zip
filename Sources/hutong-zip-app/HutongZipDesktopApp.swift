@@ -1,5 +1,7 @@
 import AppKit
+import Combine
 import Foundation
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
@@ -29,13 +31,20 @@ struct HutongZipDesktopApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBarController: MenuBarController?
+    private var progressHUDController: ProgressHUDController?
 
     func bind(model: DesktopAppModel) {
         if let menuBarController {
             menuBarController.model = model
-            return
+        } else {
+            menuBarController = MenuBarController(model: model)
         }
-        menuBarController = MenuBarController(model: model)
+
+        if let progressHUDController {
+            progressHUDController.model = model
+        } else {
+            progressHUDController = ProgressHUDController(model: model)
+        }
     }
 }
 
@@ -64,6 +73,7 @@ final class DesktopAppModel: ObservableObject {
     private let xpcServer: FinderXPCServer
     private var pollingTask: Task<Void, Never>?
     private var previousTaskState: [UUID: TaskState] = [:]
+    private let staleTaskRecoveryGraceSeconds: TimeInterval = 5
 
     private init(
         settings: AppSettings,
@@ -82,6 +92,7 @@ final class DesktopAppModel: ObservableObject {
         self.sanitizeForWindows = settings.sanitizeForWindows
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        recoverOrphanedTasksAtStartup()
         startPolling()
     }
 
@@ -544,6 +555,18 @@ final class DesktopAppModel: ObservableObject {
         }
     }
 
+    private func recoverOrphanedTasksAtStartup() {
+        let cutoff = Date().addingTimeInterval(-staleTaskRecoveryGraceSeconds)
+        Task {
+            do {
+                _ = try await orchestrator.recoverOrphanedTasks(updatedBefore: cutoff)
+                try await refreshTasksOnce()
+            } catch {
+                present(error)
+            }
+        }
+    }
+
     private func refreshTasksOnce() async throws {
         let latest = try await orchestrator.recentTasks(limit: 200)
         let previous = previousTaskState
@@ -713,6 +736,7 @@ private enum FinderQuickActionInstaller {
         let quotedCLI = cliPath.replacingOccurrences(of: "\"", with: "\\\"")
         let sharedPrelude = """
         set -euo pipefail
+        /usr/bin/open -gj -b "com.hutong.zip" >/dev/null 2>&1 || true
         cli="\(quotedCLI)"
         if [[ ! -x "$cli" ]]; then
           echo "hutong-zip-cli 不可执行: $cli" >&2
@@ -785,13 +809,18 @@ struct MainWindowView: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 0.86, green: 0.93, blue: 1.0).opacity(0.32),
-                    Color(red: 0.90, green: 0.97, blue: 0.94).opacity(0.28)
+                    Color(red: 0.94, green: 0.96, blue: 0.98),
+                    Color(red: 0.90, green: 0.93, blue: 0.96),
+                    Color(red: 0.92, green: 0.95, blue: 0.98)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             .ignoresSafeArea()
+            RadialGradient(colors: [Color.white.opacity(0.42), .clear], center: .topTrailing, startRadius: 20, endRadius: 420)
+                .ignoresSafeArea()
+            RadialGradient(colors: [Color(red: 0.80, green: 0.86, blue: 0.93).opacity(0.20), .clear], center: .bottomLeading, startRadius: 20, endRadius: 480)
+                .ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top, spacing: 12) {
@@ -807,6 +836,8 @@ struct MainWindowView: View {
             }
         }
         .padding(16)
+        .tint(GlassTheme.highlight)
+        .preferredColorScheme(.light)
         .alert("操作失败", isPresented: Binding(
             get: { model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }
@@ -821,11 +852,42 @@ struct MainWindowView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("输入文件")
                 .font(.headline)
+                .foregroundStyle(GlassTheme.textPrimary)
 
-            List(model.selectedInputs, id: \.self) { path in
-                Text(path)
-                    .lineLimit(1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if model.selectedInputs.isEmpty {
+                        Text("暂无输入文件")
+                            .font(.caption)
+                            .foregroundStyle(GlassTheme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(model.selectedInputs, id: \.self) { path in
+                            Text(path)
+                                .font(.callout)
+                                .foregroundStyle(GlassTheme.textPrimary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(GlassTheme.deepPanel.opacity(0.62))
+                                )
+                        }
+                    }
+                }
+                .padding(8)
             }
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(GlassTheme.deepPanel.opacity(0.50))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(GlassTheme.borderSoft, lineWidth: 1)
+                    )
+            )
             .frame(minWidth: 420, minHeight: 210)
 
             HStack {
@@ -836,7 +898,7 @@ struct MainWindowView: View {
 
             Text("支持拖拽文件到列表区域")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(GlassTheme.textMuted)
         }
         .padding(12)
         .background(panelCardBackground)
@@ -847,6 +909,7 @@ struct MainWindowView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("参数")
                 .font(.headline)
+                .foregroundStyle(GlassTheme.textPrimary)
 
             Picker("操作", selection: $model.operation) {
                 Text("压缩").tag(TaskOperation.compress)
@@ -879,21 +942,17 @@ struct MainWindowView: View {
             }
 
             HStack {
-                Button("开始任务") {
-                    model.submitCurrentTask()
-                }
-                .buttonStyle(.borderedProminent)
+                Button("开始任务") { model.submitCurrentTask() }
+                    .buttonStyle(.borderedProminent)
 
-                Button("安装右键快速操作（3项）") {
-                    model.installFinderQuickActions()
-                }
-                .buttonStyle(.bordered)
+                Button("安装右键快速操作（3项）") { model.installFinderQuickActions() }
+                    .buttonStyle(.bordered)
             }
 
             if let quickActionInstallMessage = model.quickActionInstallMessage {
                 Text(quickActionInstallMessage)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(GlassTheme.highlight.opacity(0.92))
             }
         }
         .textFieldStyle(.roundedBorder)
@@ -905,53 +964,83 @@ struct MainWindowView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("任务列表")
                 .font(.headline)
+                .foregroundStyle(GlassTheme.textPrimary)
 
-            List(model.tasks, id: \.id) { task in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(taskDisplayTitle(for: task))
-                            .font(.callout.weight(.medium))
-                            .lineLimit(1)
-                        Spacer()
-                        Text(task.state.rawValue.uppercased())
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.tasks.isEmpty {
+                        Text("暂无任务")
                             .font(.caption)
-                            .foregroundStyle(color(for: task.state))
-                    }
+                            .foregroundStyle(GlassTheme.textMuted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    } else {
+                        ForEach(model.tasks, id: \.id) { task in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(taskDisplayTitle(for: task))
+                                        .font(.callout.weight(.medium))
+                                        .foregroundStyle(GlassTheme.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(task.state.rawValue.uppercased())
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(color(for: task.state))
+                                }
 
-                    HStack(spacing: 8) {
-                        Text("ID \(String(task.id.uuidString.prefix(8)))")
-                        Text("输出 \(task.request.outputPath)")
-                            .lineLimit(1)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                    ProgressView(value: task.progress)
-
-                    HStack {
-                        Text(taskActionSummary(for: task))
-                            .font(.caption)
-                        if let error = task.error {
-                            Text("[\(error.code.rawValue)] \(error.message)")
+                                HStack(spacing: 8) {
+                                    Text("ID \(String(task.id.uuidString.prefix(8)))")
+                                    Text("输出 \(task.request.outputPath)")
+                                        .lineLimit(1)
+                                }
                                 .font(.caption)
-                                .foregroundStyle(.red)
-                                .lineLimit(1)
+                                .foregroundStyle(GlassTheme.textMuted)
+
+                                TechProgressBar(
+                                    progress: progressValue(for: task.state, progress: task.progress),
+                                    tint: color(for: task.state)
+                                )
+
+                                HStack {
+                                    Text(taskActionSummary(for: task))
+                                        .font(.caption)
+                                        .foregroundStyle(GlassTheme.textSecondary)
+                                    if let error = task.error {
+                                        Text("[\(error.code.rawValue)] \(error.message)")
+                                            .font(.caption)
+                                            .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.62))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    if task.state == .running { Button("取消") { model.cancel(taskID: task.id) } }
+                                    if task.state == .failed || task.state == .canceled { Button("重试") { model.retry(taskID: task.id) } }
+                                    if task.state != .running { Button("清空") { model.clearTask(taskID: task.id) } }
+                                    Button("日志") { model.loadLogs(taskID: task.id) }
+                                }
+                            }
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(GlassTheme.deepPanel.opacity(0.54))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(GlassTheme.borderSoft, lineWidth: 1)
+                                    )
+                            )
                         }
-                        Spacer()
-                        if task.state == .running {
-                            Button("取消") { model.cancel(taskID: task.id) }
-                        }
-                        if task.state == .failed || task.state == .canceled {
-                            Button("重试") { model.retry(taskID: task.id) }
-                        }
-                        if task.state != .running {
-                            Button("清空") { model.clearTask(taskID: task.id) }
-                        }
-                        Button("日志") { model.loadLogs(taskID: task.id) }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(8)
             }
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(GlassTheme.deepPanel.opacity(0.50))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(GlassTheme.borderSoft, lineWidth: 1)
+                    )
+            )
             .frame(minHeight: 240)
         }
     }
@@ -961,49 +1050,64 @@ struct MainWindowView: View {
             HStack {
                 Text("任务日志")
                     .font(.headline)
+                    .foregroundStyle(GlassTheme.textPrimary)
                 if let taskID = model.currentLogTaskID {
                     Text("ID \(String(taskID.uuidString.prefix(8)))")
                         .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(GlassTheme.textMuted)
                 }
                 Spacer()
-                Button("清空日志") {
-                    model.clearCurrentTaskLogs()
-                }
-                .buttonStyle(.bordered)
+                Button("清空日志") { model.clearCurrentTaskLogs() }
+                    .buttonStyle(.bordered)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     if model.selectedTaskLogs.isEmpty {
                         Text("暂无日志")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(GlassTheme.textMuted)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     } else {
                         ForEach(Array(model.selectedTaskLogs.enumerated()), id: \.offset) { _, entry in
                             Text("[\(entry.timestamp.ISO8601Format())] \(entry.message)")
                                 .font(.caption.monospaced())
+                                .foregroundStyle(GlassTheme.textSecondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
             }
             .frame(height: 140)
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(GlassTheme.deepPanel.opacity(0.48))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(GlassTheme.borderSoft, lineWidth: 1)
+                    )
+            )
         }
+        .padding(12)
+        .background(panelCardBackground)
     }
 
     private func color(for state: TaskState) -> Color {
         switch state {
-        case .pending:
-            return .gray
-        case .running:
-            return .blue
-        case .success:
-            return .green
-        case .failed:
-            return .red
-        case .canceled:
-            return .orange
+        case .pending: return Color(red: 0.52, green: 0.58, blue: 0.66)
+        case .running: return GlassTheme.highlight
+        case .success: return Color(red: 0.34, green: 0.56, blue: 0.40)
+        case .failed: return Color(red: 0.72, green: 0.40, blue: 0.42)
+        case .canceled: return Color(red: 0.66, green: 0.53, blue: 0.36)
+        }
+    }
+
+    private func progressValue(for state: TaskState, progress: Double) -> Double {
+        let clamped = min(max(progress, 0), 1)
+        switch state {
+        case .pending: return max(clamped, 0.02)
+        case .success: return 1
+        default: return clamped
         }
     }
 
@@ -1020,11 +1124,8 @@ struct MainWindowView: View {
                 name = "多文件归档"
             }
             return "\(name).\(format)"
-
         case .extract:
-            if let first = task.request.inputPaths.first {
-                return URL(fileURLWithPath: first).lastPathComponent
-            }
+            if let first = task.request.inputPaths.first { return URL(fileURLWithPath: first).lastPathComponent }
             return "解压任务"
         }
     }
@@ -1041,14 +1142,14 @@ struct MainWindowView: View {
 
     private var panelCardBackground: some View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(.ultraThinMaterial)
+            .fill(.regularMaterial)
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(red: 0.36, green: 0.54, blue: 0.84).opacity(0.06))
+                    .fill(GlassTheme.deepPanel.opacity(0.30))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Color.white.opacity(0.45), lineWidth: 1)
+                    .stroke(GlassTheme.borderSoft, lineWidth: 1)
             )
     }
 }
@@ -1061,43 +1162,69 @@ struct SettingsPanelView: View {
     @State private var draftSanitize = true
 
     var body: some View {
-        Form {
-            Picker("默认格式", selection: $draftFormat) {
-                Text("ZIP").tag(ArchiveFormat.zip)
-                Text("7z").tag(ArchiveFormat.sevenZip)
-            }
-
-            TextField("默认分卷大小 (MB)", text: $draftSplitSize)
-
-            HStack {
-                TextField("默认输出目录", text: $draftOutputPath)
-                Button("浏览") { chooseDirectory() }
-            }
-
-            Toggle("默认开启 Windows 兼容净化", isOn: $draftSanitize)
-
-            Button("保存设置") {
-                let raw = draftSplitSize.trimmingCharacters(in: .whitespacesAndNewlines)
-                let split: Int?
-                if raw.isEmpty {
-                    split = nil
-                } else if let parsed = Int(raw), parsed >= 1 {
-                    split = parsed
-                } else {
-                    model.errorMessage = "默认分卷大小需为 >= 1 的整数，或留空表示不分卷。"
-                    return
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.94, green: 0.96, blue: 0.98),
+                    Color(red: 0.90, green: 0.93, blue: 0.96)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+            Form {
+                Picker("默认格式", selection: $draftFormat) {
+                    Text("ZIP").tag(ArchiveFormat.zip)
+                    Text("7z").tag(ArchiveFormat.sevenZip)
                 }
-                model.updateSettings(
-                    format: draftFormat,
-                    splitSize: split,
-                    outputPath: draftOutputPath,
-                    sanitize: draftSanitize
-                )
+
+                TextField("默认分卷大小 (MB)", text: $draftSplitSize)
+
+                HStack {
+                    TextField("默认输出目录", text: $draftOutputPath)
+                    Button("浏览") { chooseDirectory() }
+                }
+
+                Toggle("默认开启 Windows 兼容净化", isOn: $draftSanitize)
+
+                Button("保存设置") {
+                    let raw = draftSplitSize.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let split: Int?
+                    if raw.isEmpty {
+                        split = nil
+                    } else if let parsed = Int(raw), parsed >= 1 {
+                        split = parsed
+                    } else {
+                        model.errorMessage = "默认分卷大小需为 >= 1 的整数，或留空表示不分卷。"
+                        return
+                    }
+                    model.updateSettings(
+                        format: draftFormat,
+                        splitSize: split,
+                        outputPath: draftOutputPath,
+                        sanitize: draftSanitize
+                    )
+                }
+                .buttonStyle(.borderedProminent)
             }
-            .buttonStyle(.borderedProminent)
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(.regularMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(GlassTheme.deepPanel.opacity(0.22))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(GlassTheme.borderSoft, lineWidth: 1)
+                    )
+            )
+            .padding(18)
         }
-        .padding(18)
         .frame(width: 520)
+        .tint(GlassTheme.highlight)
+        .preferredColorScheme(.light)
         .onAppear {
             draftFormat = model.settings.defaultFormat
             draftSplitSize = model.settings.defaultSplitSizeMB.map(String.init) ?? ""
@@ -1268,16 +1395,26 @@ private final class RecentTaskMenuItemView: NSView {
     }
 
     private func setup() {
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor(calibratedRed: 0.93, green: 0.95, blue: 0.97, alpha: 0.92).cgColor
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor(calibratedRed: 0.72, green: 0.78, blue: 0.84, alpha: 0.70).cgColor
+
         titleField.font = .systemFont(ofSize: 12, weight: .medium)
         titleField.lineBreakMode = .byTruncatingMiddle
+        titleField.textColor = NSColor(calibratedRed: 0.20, green: 0.24, blue: 0.29, alpha: 1)
 
         progressField.font = .systemFont(ofSize: 11)
-        progressField.textColor = .secondaryLabelColor
+        progressField.textColor = NSColor(calibratedRed: 0.38, green: 0.45, blue: 0.53, alpha: 0.95)
 
         progressBar.minValue = 0
         progressBar.maxValue = 1
         progressBar.isIndeterminate = false
         progressBar.controlSize = .small
+        progressBar.style = .bar
+        progressBar.isBezeled = false
 
         addSubview(titleField)
         addSubview(progressField)
@@ -1315,5 +1452,273 @@ private final class RecentTaskMenuItemView: NSView {
         default:
             return progress
         }
+    }
+}
+
+@MainActor
+private final class ProgressHUDController {
+    weak var model: DesktopAppModel? {
+        didSet { bindModelUpdates() }
+    }
+
+    private var tasksObserver: AnyCancellable?
+    private let panel: NSPanel
+    private let contentView = ProgressHUDView()
+    private let completionGraceSeconds: TimeInterval = 2.0
+
+    init(model: DesktopAppModel) {
+        self.model = model
+        self.panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 340, height: 112),
+            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        configurePanel()
+        bindModelUpdates()
+        update(with: model.tasks)
+    }
+
+    private func configurePanel() {
+        panel.title = "HutongZip 任务进度"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.standardWindowButton(.closeButton)?.isHidden = true
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        panel.standardWindowButton(.zoomButton)?.isHidden = true
+        panel.contentView = contentView
+    }
+
+    private func bindModelUpdates() {
+        tasksObserver = nil
+        guard let model else {
+            panel.orderOut(nil)
+            return
+        }
+
+        tasksObserver = model.$tasks
+            .receive(on: RunLoop.main)
+            .sink { [weak self] tasks in
+                self?.update(with: tasks)
+            }
+    }
+
+    private func update(with tasks: [ArchiveTaskRecord]) {
+        let activeTasks = tasks.filter { $0.state == .running || $0.state == .pending }
+
+        if let primary = activeTasks.first {
+            show(primaryTask: primary, activeCount: activeTasks.count, isActive: true)
+            return
+        }
+
+        let now = Date()
+        if let justFinished = tasks.first(where: {
+            ($0.state == .success || $0.state == .failed || $0.state == .canceled)
+            && now.timeIntervalSince($0.updatedAt) <= completionGraceSeconds
+        }) {
+            show(primaryTask: justFinished, activeCount: 1, isActive: false)
+            return
+        }
+
+        panel.orderOut(nil)
+    }
+
+    private func show(primaryTask: ArchiveTaskRecord, activeCount: Int, isActive: Bool) {
+        guard shouldShowPanel else {
+            panel.orderOut(nil)
+            return
+        }
+
+        contentView.update(primaryTask: primaryTask, activeCount: activeCount, isActive: isActive)
+        placePanel()
+        NSApp.unhideWithoutActivation()
+        panel.orderFrontRegardless()
+    }
+
+    private var shouldShowPanel: Bool {
+        true
+    }
+
+    private func placePanel() {
+        guard let screen = NSApp.keyWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first else {
+            return
+        }
+        let visible = screen.visibleFrame
+        let size = panel.frame.size
+        let x = visible.maxX - size.width - 18
+        let y = visible.minY + 36
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
+    }
+}
+
+private final class ProgressHUDView: NSView {
+    private let titleField = NSTextField(labelWithString: "后台任务进行中")
+    private let detailField = NSTextField(labelWithString: "")
+    private let progressBar = NSProgressIndicator()
+    private let glowGradient = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 340, height: 112))
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor(calibratedRed: 0.94, green: 0.96, blue: 0.98, alpha: 0.95).cgColor
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor(calibratedRed: 0.72, green: 0.78, blue: 0.84, alpha: 0.72).cgColor
+
+        glowGradient.colors = [
+            NSColor(calibratedRed: 0.76, green: 0.83, blue: 0.90, alpha: 0.18).cgColor,
+            NSColor.clear.cgColor
+        ]
+        glowGradient.startPoint = CGPoint(x: 0, y: 1)
+        glowGradient.endPoint = CGPoint(x: 1, y: 0)
+        layer?.insertSublayer(glowGradient, at: 0)
+
+        titleField.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleField.textColor = NSColor(calibratedRed: 0.20, green: 0.24, blue: 0.29, alpha: 1)
+
+        detailField.font = .systemFont(ofSize: 12)
+        detailField.textColor = NSColor(calibratedRed: 0.37, green: 0.45, blue: 0.52, alpha: 0.95)
+        detailField.lineBreakMode = .byTruncatingMiddle
+
+        progressBar.minValue = 0
+        progressBar.maxValue = 1
+        progressBar.isIndeterminate = false
+        progressBar.controlSize = .regular
+        progressBar.style = .bar
+        progressBar.isBezeled = false
+
+        addSubview(titleField)
+        addSubview(detailField)
+        addSubview(progressBar)
+    }
+
+    override func layout() {
+        super.layout()
+        glowGradient.frame = bounds
+        let width = bounds.width - 24
+        titleField.frame = NSRect(x: 12, y: bounds.height - 34, width: width, height: 18)
+        detailField.frame = NSRect(x: 12, y: bounds.height - 56, width: width, height: 16)
+        progressBar.frame = NSRect(x: 12, y: 20, width: width, height: 16)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 340, height: 112)
+    }
+
+    func update(primaryTask: ArchiveTaskRecord, activeCount: Int, isActive: Bool) {
+        let operation = primaryTask.operation == .compress ? "压缩" : "解压"
+        let progress = min(max(primaryTask.progress, 0), 1)
+        let percent = Int(progress * 100)
+        let stateText = displayStateText(for: primaryTask.state)
+        let suffix = activeCount > 1 ? "，另外 \(activeCount - 1) 个任务进行中" : ""
+        let taskName = taskDisplayName(for: primaryTask)
+        let destination = URL(fileURLWithPath: primaryTask.request.outputPath).lastPathComponent
+
+        if isActive {
+            titleField.stringValue = "后台\(operation)中\(suffix)"
+        } else {
+            titleField.stringValue = "后台\(operation)\(stateText)"
+        }
+        detailField.stringValue =
+            "\(taskName) -> \(destination)  \(primaryTask.state.rawValue.uppercased())  \(String(primaryTask.id.uuidString.prefix(8)))  \(percent)%"
+        progressBar.doubleValue = progressValue(for: primaryTask.state, progress: progress)
+    }
+
+    private func taskDisplayName(for task: ArchiveTaskRecord) -> String {
+        switch task.operation {
+        case .extract:
+            if let first = task.request.inputPaths.first {
+                return URL(fileURLWithPath: first).lastPathComponent
+            }
+            return "解压任务"
+        case .compress:
+            let inputs = task.request.inputPaths
+            if inputs.count == 1, let first = inputs.first {
+                return URL(fileURLWithPath: first).lastPathComponent
+            }
+            if inputs.isEmpty {
+                return "压缩任务"
+            }
+            return "\(URL(fileURLWithPath: inputs[0]).lastPathComponent) 等 \(inputs.count) 项"
+        }
+    }
+
+    private func progressValue(for state: TaskState, progress: Double) -> Double {
+        switch state {
+        case .pending:
+            return max(progress, 0.02)
+        case .success:
+            return 1
+        default:
+            return progress
+        }
+    }
+
+    private func displayStateText(for state: TaskState) -> String {
+        switch state {
+        case .success:
+            return "完成"
+        case .failed:
+            return "失败"
+        case .canceled:
+            return "已取消"
+        case .pending:
+            return "等待中"
+        case .running:
+            return "进行中"
+        }
+    }
+}
+
+private enum GlassTheme {
+    static let highlight = Color(red: 0.35, green: 0.47, blue: 0.62)
+    static let glow = Color(red: 0.64, green: 0.71, blue: 0.80)
+    static let deepPanel = Color(red: 0.89, green: 0.92, blue: 0.95)
+    static let borderSoft = Color(red: 0.71, green: 0.77, blue: 0.84).opacity(0.70)
+    static let textPrimary = Color(red: 0.16, green: 0.20, blue: 0.25)
+    static let textSecondary = Color(red: 0.30, green: 0.36, blue: 0.43)
+    static let textMuted = Color(red: 0.42, green: 0.49, blue: 0.56)
+}
+
+private struct TechProgressBar: View {
+    let progress: Double
+    let tint: Color
+
+    var body: some View {
+        let clamped = min(max(progress, 0), 1)
+        return GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color(red: 0.83, green: 0.87, blue: 0.91))
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [tint.opacity(0.92), GlassTheme.glow.opacity(0.85)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: max(8, proxy.size.width * clamped))
+                    .shadow(color: tint.opacity(0.18), radius: 2, x: 0, y: 1)
+            }
+        }
+        .frame(height: 9)
     }
 }

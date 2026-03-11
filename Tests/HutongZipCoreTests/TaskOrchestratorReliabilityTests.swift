@@ -119,6 +119,63 @@ struct TaskOrchestratorReliabilityTests {
         #expect(logs.isEmpty)
     }
 
+    @Test func cancelCanFinalizeOrphanedRunningRecordWithoutToken() async throws {
+        let store = try makeStore()
+        let request = ArchiveTaskRequest(
+            operation: .extract,
+            inputPaths: ["/tmp/orphan.7z"],
+            outputPath: "/tmp/out"
+        )
+        var record = ArchiveTaskRecord(operation: request.operation, request: request)
+        record.state = .running
+        record.updatedAt = Date().addingTimeInterval(-600)
+        try store.save(task: record)
+
+        let service = MockArchiveService { _, _, _ in
+            ArchiveExecutionResult(commandSummary: "unused", stderr: "", stdout: "")
+        }
+        let orchestrator = TaskOrchestrator(service: service, taskStore: store)
+
+        try await orchestrator.cancel(taskID: record.id)
+
+        let tasks = try await orchestrator.recentTasks(limit: 20)
+        let latest = tasks.first(where: { $0.id == record.id })
+        #expect(latest?.state == .canceled)
+    }
+
+    @Test func recoverOrphanedTasksOnlyTouchesRecordsOlderThanCutoff() async throws {
+        let store = try makeStore()
+        let request = ArchiveTaskRequest(
+            operation: .extract,
+            inputPaths: ["/tmp/recover.7z"],
+            outputPath: "/tmp/out"
+        )
+
+        var stale = ArchiveTaskRecord(operation: request.operation, request: request)
+        stale.state = .running
+        stale.updatedAt = Date().addingTimeInterval(-120)
+        try store.save(task: stale)
+
+        var fresh = ArchiveTaskRecord(operation: request.operation, request: request)
+        fresh.state = .running
+        fresh.updatedAt = Date()
+        try store.save(task: fresh)
+
+        let service = MockArchiveService { _, _, _ in
+            ArchiveExecutionResult(commandSummary: "unused", stderr: "", stdout: "")
+        }
+        let orchestrator = TaskOrchestrator(service: service, taskStore: store)
+
+        let recovered = try await orchestrator.recoverOrphanedTasks(updatedBefore: Date().addingTimeInterval(-30))
+        #expect(recovered == 1)
+
+        let tasks = try await orchestrator.recentTasks(limit: 20)
+        let staleState = tasks.first(where: { $0.id == stale.id })?.state
+        let freshState = tasks.first(where: { $0.id == fresh.id })?.state
+        #expect(staleState == .canceled)
+        #expect(freshState == .running)
+    }
+
     private func makeStore() throws -> SQLiteTaskStore {
         let dbURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("hutong-zip-test-\(UUID().uuidString).sqlite")

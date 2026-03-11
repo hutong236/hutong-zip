@@ -1,13 +1,26 @@
+# macOS
 .DS_Store
+
+# SwiftPM / Xcode build outputs
 /.build
 /Packages
-xcuserdata/
 DerivedData/
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# SwiftPM local machine state
 .swiftpm/configuration/registries.json
 .swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
-.netrc
+
+# Generated artifacts
 dist/
+
+# Local tool/runtime folders
 .cache/
 .amazonq/
 .claude/
 .cursor/
+
+# Local credentials
+.netrc
