@@ -18,6 +18,7 @@ struct HutongZipDesktopApp: App {
                 .environmentObject(model)
                 .onAppear {
                     appDelegate.bind(model: model)
+                    appDelegate.applyAppIcon()
                 }
         }
 
@@ -45,6 +46,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             progressHUDController = ProgressHUDController(model: model)
         }
+    }
+
+    func applyAppIcon() {
+        guard let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
+              let iconImage = NSImage(contentsOf: iconURL) else {
+            return
+        }
+        NSApp.applicationIconImage = iconImage
     }
 }
 
@@ -809,17 +818,17 @@ struct MainWindowView: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 0.94, green: 0.96, blue: 0.98),
-                    Color(red: 0.90, green: 0.93, blue: 0.96),
-                    Color(red: 0.92, green: 0.95, blue: 0.98)
+                    Color(red: 0.97, green: 0.98, blue: 0.99),
+                    Color(red: 0.95, green: 0.96, blue: 0.98),
+                    Color(red: 0.96, green: 0.97, blue: 0.99)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             .ignoresSafeArea()
-            RadialGradient(colors: [Color.white.opacity(0.42), .clear], center: .topTrailing, startRadius: 20, endRadius: 420)
+            RadialGradient(colors: [Color.white.opacity(0.30), .clear], center: .topTrailing, startRadius: 20, endRadius: 420)
                 .ignoresSafeArea()
-            RadialGradient(colors: [Color(red: 0.80, green: 0.86, blue: 0.93).opacity(0.20), .clear], center: .bottomLeading, startRadius: 20, endRadius: 480)
+            RadialGradient(colors: [Color(red: 0.88, green: 0.91, blue: 0.95).opacity(0.12), .clear], center: .bottomLeading, startRadius: 20, endRadius: 480)
                 .ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 16) {
@@ -952,7 +961,7 @@ struct MainWindowView: View {
             if let quickActionInstallMessage = model.quickActionInstallMessage {
                 Text(quickActionInstallMessage)
                     .font(.caption)
-                    .foregroundStyle(GlassTheme.highlight.opacity(0.92))
+                    .foregroundStyle(GlassTheme.textMuted)
             }
         }
         .textFieldStyle(.roundedBorder)
@@ -1008,7 +1017,7 @@ struct MainWindowView: View {
                                     if let error = task.error {
                                         Text("[\(error.code.rawValue)] \(error.message)")
                                             .font(.caption)
-                                            .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.62))
+                                            .foregroundStyle(Color(red: 0.72, green: 0.36, blue: 0.38))
                                             .lineLimit(1)
                                     }
                                     Spacer()
@@ -1142,15 +1151,16 @@ struct MainWindowView: View {
 
     private var panelCardBackground: some View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(.regularMaterial)
+            .fill(Color.white.opacity(0.76))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(GlassTheme.deepPanel.opacity(0.30))
+                    .fill(Color.white.opacity(0.26))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(GlassTheme.borderSoft, lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.05), radius: 6, x: 0, y: 2)
     }
 }
 
@@ -1165,8 +1175,8 @@ struct SettingsPanelView: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 0.94, green: 0.96, blue: 0.98),
-                    Color(red: 0.90, green: 0.93, blue: 0.96)
+                    Color(red: 0.97, green: 0.98, blue: 0.99),
+                    Color(red: 0.95, green: 0.96, blue: 0.98)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -1210,10 +1220,10 @@ struct SettingsPanelView: View {
             .padding(12)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.regularMaterial)
+                    .fill(Color.white.opacity(0.82))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(GlassTheme.deepPanel.opacity(0.22))
+                            .fill(Color.white.opacity(0.20))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1398,9 +1408,9 @@ private final class RecentTaskMenuItemView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 10
         layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor(calibratedRed: 0.93, green: 0.95, blue: 0.97, alpha: 0.92).cgColor
+        layer?.backgroundColor = NSColor(calibratedRed: 0.97, green: 0.98, blue: 0.99, alpha: 0.96).cgColor
         layer?.borderWidth = 1
-        layer?.borderColor = NSColor(calibratedRed: 0.72, green: 0.78, blue: 0.84, alpha: 0.70).cgColor
+        layer?.borderColor = NSColor(calibratedRed: 0.76, green: 0.80, blue: 0.85, alpha: 0.75).cgColor
 
         titleField.font = .systemFont(ofSize: 12, weight: .medium)
         titleField.lineBreakMode = .byTruncatingMiddle
@@ -1578,12 +1588,12 @@ private final class ProgressHUDView: NSView {
         wantsLayer = true
         layer?.cornerRadius = 14
         layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor(calibratedRed: 0.94, green: 0.96, blue: 0.98, alpha: 0.95).cgColor
+        layer?.backgroundColor = NSColor(calibratedRed: 0.97, green: 0.98, blue: 0.99, alpha: 0.97).cgColor
         layer?.borderWidth = 1
-        layer?.borderColor = NSColor(calibratedRed: 0.72, green: 0.78, blue: 0.84, alpha: 0.72).cgColor
+        layer?.borderColor = NSColor(calibratedRed: 0.76, green: 0.80, blue: 0.85, alpha: 0.75).cgColor
 
         glowGradient.colors = [
-            NSColor(calibratedRed: 0.76, green: 0.83, blue: 0.90, alpha: 0.18).cgColor,
+            NSColor(calibratedRed: 0.80, green: 0.84, blue: 0.90, alpha: 0.10).cgColor,
             NSColor.clear.cgColor
         ]
         glowGradient.startPoint = CGPoint(x: 0, y: 1)
@@ -1688,13 +1698,13 @@ private final class ProgressHUDView: NSView {
 }
 
 private enum GlassTheme {
-    static let highlight = Color(red: 0.35, green: 0.47, blue: 0.62)
-    static let glow = Color(red: 0.64, green: 0.71, blue: 0.80)
-    static let deepPanel = Color(red: 0.89, green: 0.92, blue: 0.95)
-    static let borderSoft = Color(red: 0.71, green: 0.77, blue: 0.84).opacity(0.70)
-    static let textPrimary = Color(red: 0.16, green: 0.20, blue: 0.25)
-    static let textSecondary = Color(red: 0.30, green: 0.36, blue: 0.43)
-    static let textMuted = Color(red: 0.42, green: 0.49, blue: 0.56)
+    static let highlight = Color(red: 0.31, green: 0.41, blue: 0.53)
+    static let glow = Color(red: 0.74, green: 0.78, blue: 0.84)
+    static let deepPanel = Color(red: 0.94, green: 0.96, blue: 0.98)
+    static let borderSoft = Color(red: 0.76, green: 0.80, blue: 0.85).opacity(0.80)
+    static let textPrimary = Color(red: 0.13, green: 0.17, blue: 0.22)
+    static let textSecondary = Color(red: 0.27, green: 0.33, blue: 0.40)
+    static let textMuted = Color(red: 0.40, green: 0.47, blue: 0.55)
 }
 
 private struct TechProgressBar: View {
@@ -1706,17 +1716,17 @@ private struct TechProgressBar: View {
         return GeometryReader { proxy in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color(red: 0.83, green: 0.87, blue: 0.91))
+                    .fill(Color(red: 0.84, green: 0.87, blue: 0.91))
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [tint.opacity(0.92), GlassTheme.glow.opacity(0.85)],
+                            colors: [tint.opacity(0.86), GlassTheme.glow.opacity(0.70)],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
                     )
                     .frame(width: max(8, proxy.size.width * clamped))
-                    .shadow(color: tint.opacity(0.18), radius: 2, x: 0, y: 1)
+                    .shadow(color: tint.opacity(0.10), radius: 1, x: 0, y: 1)
             }
         }
         .frame(height: 9)

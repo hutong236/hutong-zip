@@ -17,6 +17,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_DIR/hutong-zip-app" "$APP_BUNDLE/Contents/MacOS/HutongZip"
 cp "$BIN_DIR/hutong-zip" "$APP_BUNDLE/Contents/MacOS/hutong-zip-cli"
 cp "$BIN_DIR/hutong-zip-finder-action" "$APP_BUNDLE/Contents/MacOS/hutong-zip-finder-action"
+cp "$ROOT_DIR/Resources/logo-1024.png" "$APP_BUNDLE/Contents/Resources/AppIcon.png"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -30,6 +31,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key><string>1.0.0</string>
   <key>CFBundleExecutable</key><string>HutongZip</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>AppIcon.png</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
