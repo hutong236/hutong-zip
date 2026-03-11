@@ -1124,6 +1124,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private let statusItem: NSStatusItem
     private let menu: NSMenu
+    private var refreshTimer: Timer?
+    private let recentMenu = NSMenu(title: "最近任务")
+    private var recentTaskViews: [UUID: RecentTaskMenuItemView] = [:]
+    private var recentTaskOrder: [UUID] = []
 
     init(model: DesktopAppModel) {
         self.model = model
@@ -1138,6 +1142,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         rebuildMenu()
+        startRefreshTimer()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        stopRefreshTimer()
     }
 
     private func rebuildMenu() {
@@ -1149,22 +1158,71 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         let recentRoot = NSMenuItem(title: "最近任务", action: nil, keyEquivalent: "")
-        let recentMenu = NSMenu(title: "最近任务")
-        if let tasks = model?.tasks.prefix(8), !tasks.isEmpty {
-            for task in tasks {
-                let title = "\(task.state.rawValue.uppercased())  \(task.id.uuidString.prefix(8))"
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                recentMenu.addItem(item)
-            }
-        } else {
-            recentMenu.addItem(NSMenuItem(title: "暂无任务", action: nil, keyEquivalent: ""))
-        }
+        rebuildRecentMenu()
         recentRoot.submenu = recentMenu
         menu.addItem(recentRoot)
 
         menu.addItem(.separator())
         menu.addItem(makeItem("打开主窗口", #selector(openMainWindow)))
         menu.addItem(makeItem("退出", #selector(quitApp)))
+    }
+
+    private func rebuildRecentMenu() {
+        recentMenu.removeAllItems()
+        recentTaskViews.removeAll()
+        recentTaskOrder.removeAll()
+
+        guard let tasks = model?.tasks.prefix(8), !tasks.isEmpty else {
+            recentMenu.addItem(NSMenuItem(title: "暂无任务", action: nil, keyEquivalent: ""))
+            return
+        }
+
+        for task in tasks {
+            let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            let taskView = RecentTaskMenuItemView()
+            taskView.update(task: task)
+            item.view = taskView
+            recentMenu.addItem(item)
+            recentTaskViews[task.id] = taskView
+            recentTaskOrder.append(task.id)
+        }
+    }
+
+    private func refreshRecentMenuProgress() {
+        guard let tasks = model?.tasks.prefix(8) else {
+            return
+        }
+
+        let taskList = Array(tasks)
+        let ids = taskList.map(\.id)
+        guard ids == recentTaskOrder else {
+            rebuildRecentMenu()
+            return
+        }
+
+        for task in taskList {
+            recentTaskViews[task.id]?.update(task: task)
+        }
+    }
+
+    private func startRefreshTimer() {
+        stopRefreshTimer()
+        refreshTimer = Timer.scheduledTimer(
+            timeInterval: 0.5,
+            target: self,
+            selector: #selector(handleRefreshTimer),
+            userInfo: nil,
+            repeats: true
+        )
+    }
+
+    private func stopRefreshTimer() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+    }
+
+    @objc private func handleRefreshTimer() {
+        refreshRecentMenuProgress()
     }
 
     private func makeItem(_ title: String, _ action: Selector) -> NSMenuItem {
@@ -1191,5 +1249,71 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func quitApp() {
         NSApp.terminate(nil)
+    }
+}
+
+private final class RecentTaskMenuItemView: NSView {
+    private let titleField = NSTextField(labelWithString: "")
+    private let progressField = NSTextField(labelWithString: "")
+    private let progressBar = NSProgressIndicator()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 46))
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        titleField.font = .systemFont(ofSize: 12, weight: .medium)
+        titleField.lineBreakMode = .byTruncatingMiddle
+
+        progressField.font = .systemFont(ofSize: 11)
+        progressField.textColor = .secondaryLabelColor
+
+        progressBar.minValue = 0
+        progressBar.maxValue = 1
+        progressBar.isIndeterminate = false
+        progressBar.controlSize = .small
+
+        addSubview(titleField)
+        addSubview(progressField)
+        addSubview(progressBar)
+    }
+
+    override func layout() {
+        super.layout()
+        let contentWidth = bounds.width - 16
+        titleField.frame = NSRect(x: 8, y: bounds.height - 18, width: contentWidth, height: 14)
+        progressField.frame = NSRect(x: 8, y: bounds.height - 33, width: contentWidth, height: 12)
+        progressBar.frame = NSRect(x: 8, y: 6, width: contentWidth, height: 10)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 300, height: 46)
+    }
+
+    func update(task: ArchiveTaskRecord) {
+        let shortID = String(task.id.uuidString.prefix(8))
+        let opText = task.operation == .compress ? "压缩" : "解压"
+        let clampedProgress = min(max(task.progress, 0), 1)
+
+        titleField.stringValue = "\(opText)  \(shortID)"
+        progressField.stringValue = "\(task.state.rawValue.uppercased())  \(Int(clampedProgress * 100))%"
+        progressBar.doubleValue = progressValue(for: task.state, progress: clampedProgress)
+    }
+
+    private func progressValue(for state: TaskState, progress: Double) -> Double {
+        switch state {
+        case .success:
+            return 1
+        case .pending:
+            return max(progress, 0.02)
+        default:
+            return progress
+        }
     }
 }
