@@ -7,6 +7,53 @@ cd "$ROOT_DIR"
 APP_NAME="HutongZip"
 APP_BUNDLE="dist/${APP_NAME}.app"
 APP_TGZ="dist/${APP_NAME}.app.tgz"
+EMBEDDED_ENGINE_PATH="$APP_BUNDLE/Contents/MacOS/7zz"
+
+resolve_archive_engine() {
+  local candidates=(
+    "$ROOT_DIR/vendor/7zz"
+    "$ROOT_DIR/vendor/7z"
+    "$(command -v 7zz 2>/dev/null || true)"
+    "$(command -v 7z 2>/dev/null || true)"
+    "/opt/homebrew/bin/7zz"
+    "/opt/homebrew/bin/7z"
+    "/usr/local/bin/7zz"
+    "/usr/local/bin/7z"
+  )
+
+  local candidate
+  for candidate in "${candidates[@]}"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+resolve_engine_payload() {
+  local engine_path="$1"
+  if [[ ! -f "$engine_path" ]]; then
+    return 1
+  fi
+
+  if file "$engine_path" | grep -q "shell script"; then
+    local target
+    target="$(sed -n 's/^"\(\/.*\)" "\$@"/\1/p' "$engine_path" | head -n1)"
+    if [[ -n "$target" && -x "$target" ]]; then
+      printf '%s\n' "$target"
+      return 0
+    fi
+  fi
+
+  if [[ -x "$engine_path" ]]; then
+    printf '%s\n' "$engine_path"
+    return 0
+  fi
+
+  return 1
+}
 
 swift build -c release
 BIN_DIR="$(swift build -c release --show-bin-path)"
@@ -18,6 +65,17 @@ cp "$BIN_DIR/hutong-zip-app" "$APP_BUNDLE/Contents/MacOS/HutongZip"
 cp "$BIN_DIR/hutong-zip" "$APP_BUNDLE/Contents/MacOS/hutong-zip-cli"
 cp "$BIN_DIR/hutong-zip-finder-action" "$APP_BUNDLE/Contents/MacOS/hutong-zip-finder-action"
 cp "$ROOT_DIR/Resources/logo-1024.png" "$APP_BUNDLE/Contents/Resources/AppIcon.png"
+
+if ENGINE_CANDIDATE="$(resolve_archive_engine)" && ENGINE_SOURCE="$(resolve_engine_payload "$ENGINE_CANDIDATE")"; then
+  cp "$ENGINE_SOURCE" "$EMBEDDED_ENGINE_PATH"
+  chmod +x "$EMBEDDED_ENGINE_PATH"
+  ENGINE_DIR="$(dirname "$ENGINE_SOURCE")"
+  if [[ -f "$ENGINE_DIR/7z.so" ]]; then
+    cp "$ENGINE_DIR/7z.so" "$APP_BUNDLE/Contents/MacOS/7z.so"
+  fi
+else
+  echo "Warning: no 7zz/7z found to embed. App will depend on system PATH at runtime."
+fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -44,3 +102,6 @@ tar -czf "$APP_TGZ" -C dist "${APP_NAME}.app"
 
 echo "Packaged: $APP_BUNDLE"
 echo "Archive : $APP_TGZ"
+if [[ -x "$EMBEDDED_ENGINE_PATH" ]]; then
+  echo "Embedded archive engine: $EMBEDDED_ENGINE_PATH"
+fi
