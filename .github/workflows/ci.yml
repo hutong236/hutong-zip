@@ -23,7 +23,18 @@ jobs:
           sudo xcode-select -s "$xcode/Contents/Developer"
           swift --version
           brew list --versions 7zip || brew install 7zip
-          echo "$(brew --prefix 7zip)/bin" >> "$GITHUB_PATH"
+          prefix="$(brew --prefix 7zip)"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          engine=""
+          while IFS= read -r candidate; do
+            file -L "$candidate"
+            if file -L "$candidate" | grep -q 'Mach-O'; then
+              engine="$candidate"
+              break
+            fi
+          done < <(find -L "$prefix" -type f -name '7zz*')
+          test -n "$engine"
+          echo "HUTONG_ZIP_PACKAGE_ENGINE=$engine" >> "$GITHUB_ENV"
       - name: Check version
         id: version
         run: |

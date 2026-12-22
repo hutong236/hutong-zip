@@ -17,6 +17,7 @@ EMBEDDED_ENGINE_PATH="$APP_BUNDLE/Contents/MacOS/7zz"
 
 resolve_archive_engine() {
   local candidates=(
+    "${HUTONG_ZIP_PACKAGE_ENGINE:-}"
     "$ROOT_DIR/vendor/7zz"
     "$ROOT_DIR/vendor/7z"
     "$(command -v 7zz 2>/dev/null || true)"
@@ -44,7 +45,7 @@ resolve_engine_payload() {
     return 1
   fi
 
-  if file "$engine_path" | grep -q "shell script"; then
+  if file -L "$engine_path" | grep -q "shell script"; then
     local target
     target="$(sed -n 's/^"\(\/.*\)" "\$@"/\1/p' "$engine_path" | head -n1)"
     if [[ -n "$target" && -x "$target" ]]; then
@@ -75,6 +76,11 @@ cp "$ROOT_DIR/Resources/logo-1024.png" "$APP_BUNDLE/Contents/Resources/AppIcon.p
 if ENGINE_CANDIDATE="$(resolve_archive_engine)" && ENGINE_SOURCE="$(resolve_engine_payload "$ENGINE_CANDIDATE")"; then
   cp "$ENGINE_SOURCE" "$EMBEDDED_ENGINE_PATH"
   chmod 755 "$EMBEDDED_ENGINE_PATH"
+  file "$EMBEDDED_ENGINE_PATH"
+  if ! file "$EMBEDDED_ENGINE_PATH" | grep -q 'Mach-O'; then
+    echo "Set HUTONG_ZIP_PACKAGE_ENGINE to the standalone Mach-O engine." >&2
+    exit 1
+  fi
   ENGINE_DIR="$(dirname "$ENGINE_SOURCE")"
   if [[ -f "$ENGINE_DIR/7z.so" ]]; then
     cp "$ENGINE_DIR/7z.so" "$APP_BUNDLE/Contents/MacOS/7z.so"
