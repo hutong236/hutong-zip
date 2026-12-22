@@ -74,10 +74,11 @@ cp "$ROOT_DIR/Resources/logo-1024.png" "$APP_BUNDLE/Contents/Resources/AppIcon.p
 
 if ENGINE_CANDIDATE="$(resolve_archive_engine)" && ENGINE_SOURCE="$(resolve_engine_payload "$ENGINE_CANDIDATE")"; then
   cp "$ENGINE_SOURCE" "$EMBEDDED_ENGINE_PATH"
-  chmod +x "$EMBEDDED_ENGINE_PATH"
+  chmod 755 "$EMBEDDED_ENGINE_PATH"
   ENGINE_DIR="$(dirname "$ENGINE_SOURCE")"
   if [[ -f "$ENGINE_DIR/7z.so" ]]; then
     cp "$ENGINE_DIR/7z.so" "$APP_BUNDLE/Contents/MacOS/7z.so"
+    chmod 755 "$APP_BUNDLE/Contents/MacOS/7z.so"
   fi
 else
   echo "Missing 7zz/7z engine" >&2
