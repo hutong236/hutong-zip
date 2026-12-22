@@ -180,3 +180,7 @@ scripts/
 ### GitHub Actions 自动打包
 
 推送到 master、提交 PR、推送与 VERSION 一致的 v 开头版本标签或手动运行 [macOS build and package](https://github.com/hutong236/hutong-zip/actions/workflows/ci.yml) 后，流水线运行 Swift 测试、构建 Release 应用并对解包后的程序执行签名验证和冒烟测试。成功后在该次运行的 Artifacts 下载应用压缩包及 SHA-256 校验文件，保留 30 天。版本号由 VERSION 文件管理。产物使用本地临时签名，未进行 Apple 公证。
+
+### 自动发布
+
+master 或匹配版本的标签构建成功后，流水线把本次构建的应用包和 SHA-256 文件发布到 [Releases](https://github.com/hutong236/hutong-zip/releases)，并重新下载逐字节核验。手动运行请选择 master。PR 仅执行构建验证。首次发布使用 v版本号，同一版本的新提交使用独立的构建后缀，保留原版本标签。
