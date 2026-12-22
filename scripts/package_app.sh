@@ -5,8 +5,14 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 APP_NAME="HutongZip"
-APP_BUNDLE="dist/${APP_NAME}.app"
-APP_TGZ="dist/${APP_NAME}.app.tgz"
+VERSION="$(cat VERSION)"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid VERSION" >&2; exit 1; }
+BUILD_NUMBER="${GITHUB_RUN_NUMBER:-140}"
+[[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || exit 1
+DESTINATION="dist/$VERSION"
+mkdir -p "$DESTINATION"
+APP_BUNDLE="$DESTINATION/${APP_NAME}.app"
+APP_TGZ="$DESTINATION/${APP_NAME}.app.tgz"
 EMBEDDED_ENGINE_PATH="$APP_BUNDLE/Contents/MacOS/7zz"
 
 resolve_archive_engine() {
@@ -74,10 +80,11 @@ if ENGINE_CANDIDATE="$(resolve_archive_engine)" && ENGINE_SOURCE="$(resolve_engi
     cp "$ENGINE_DIR/7z.so" "$APP_BUNDLE/Contents/MacOS/7z.so"
   fi
 else
-  echo "Warning: no 7zz/7z found to embed. App will depend on system PATH at runtime."
+  echo "Missing 7zz/7z engine" >&2
+  exit 1
 fi
 
-cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
+cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -85,8 +92,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>HutongZip</string>
   <key>CFBundleDisplayName</key><string>HutongZip</string>
   <key>CFBundleIdentifier</key><string>com.hutong.zip</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleExecutable</key><string>HutongZip</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon.png</string>
@@ -98,7 +105,10 @@ PLIST
 
 codesign --force --deep --sign - "$APP_BUNDLE"
 
-tar -czf "$APP_TGZ" -C dist "${APP_NAME}.app"
+codesign --verify --deep --strict "$APP_BUNDLE"
+"$EMBEDDED_ENGINE_PATH" i >/dev/null
+
+tar -czf "$APP_TGZ" -C "$DESTINATION" "${APP_NAME}.app"
 
 echo "Packaged: $APP_BUNDLE"
 echo "Archive : $APP_TGZ"

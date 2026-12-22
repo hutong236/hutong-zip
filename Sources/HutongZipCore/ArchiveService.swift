@@ -3,28 +3,51 @@ import Foundation
 public final class CancellationToken: @unchecked Sendable {
     private let lock = NSLock()
     private var onCancelHandlers: [() -> Void] = []
-    public private(set) var isCancelled = false
+    private weak var engine: Process?
+    private var suspended = false
+    func attach(_ process: Process) {
+        lock.withLock {
+            engine = process
+            if canceled && process.isRunning { process.terminate() }
+        }
+    }
+    func setPaused(_ paused: Bool) -> Bool {
+        lock.withLock {
+            guard let engine, engine.isRunning, !canceled else { return false }
+            if suspended == paused { return true }
+            guard paused ? engine.suspend() : engine.resume() else { return false }
+            suspended = paused
+            return true
+        }
+    }
+    private var canceled = false
+    public var isCancelled: Bool { lock.withLock { canceled } }
 
     public init() {}
 
     public func register(_ handler: @escaping () -> Void) {
         lock.lock()
-        defer { lock.unlock() }
-        if isCancelled {
+        if canceled {
+            lock.unlock()
             handler()
             return
         }
         onCancelHandlers.append(handler)
+        lock.unlock()
     }
 
     public func cancel() {
         let handlers: [() -> Void]
         lock.lock()
-        if isCancelled {
+        if canceled {
             lock.unlock()
             return
         }
-        isCancelled = true
+        canceled = true
+        if let engine, engine.isRunning {
+            if suspended { _ = engine.resume() }
+            engine.terminate()
+        }
         handlers = onCancelHandlers
         onCancelHandlers.removeAll()
         lock.unlock()
@@ -78,9 +101,32 @@ public final class ProcessArchiveService: ArchiveServiceProtocol, @unchecked Sen
             }
         }
 
-        let command = try ArchiveCommandBuilder.build(for: request)
-        let extractionBaseline = request.operation == .extract ? snapshotDirectory(request.outputPath) : nil
-
+        if token?.isCancelled == true { throw ArchiveError(code: .engineFailure, message: "已取消") }
+        let fm = FileManager.default
+        let destination = URL(fileURLWithPath: request.outputPath)
+        if request.operation == .extract, let path = request.inputPaths.first,
+           let listing = try? inspect(path, password: request.password, verify: false, token: token),
+           let bytes = Self.unpackedSize(listing),
+           let available = try? fm.attributesOfFileSystem(forPath: destination.path)[.systemFreeSize] as? NSNumber,
+           available.int64Value < bytes {
+            throw ArchiveError(code: .insufficientDiskSpace, message: "解压需要 " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + "，剩余空间不足。")
+        }
+        // Only clean up this job's private directory, never unrelated concurrent writes.
+        if request.operation == .compress {
+            let output = destination.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+            for input in request.inputPaths {
+                let url = URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL
+                if url.hasDirectoryPath && output.hasPrefix(url.path + "/") {
+                    throw ArchiveError(code: .outputNotWritable, message: "请将压缩包保存到输入文件夹之外。")
+                }
+            }
+        }
+        let staged = request.operation == .compress || request.conflictPolicy == .rename
+        let staging = destination.appendingPathComponent(".hutong-" + UUID().uuidString)
+        if staged { try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        defer { if staged { try? fm.removeItem(at: staging) } }
+        let command = try ArchiveCommandBuilder.build(for: staged ? request.copy(directory: staging.path) : request)
+        if token?.isCancelled == true { throw ArchiveError(code: .engineFailure, message: "已取消") }
         let process = Process()
         let resolved = resolveExecutablePath(fallback: command.executable)
         if resolved.hasPrefix("/") {
@@ -92,33 +138,14 @@ public final class ProcessArchiveService: ArchiveServiceProtocol, @unchecked Sen
         }
 
         let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        let diagnostics = DiagnosticBuffer()
         process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-
-        token?.register {
-            if process.isRunning {
-                process.terminate()
-            }
-        }
-
-        let progressQueue = DispatchQueue(label: "zip.progress.parser")
-        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else {
-                return
-            }
-            progressQueue.async {
-                for line in text.split(whereSeparator: \.isNewline) {
-                    if let value = Self.parseProgress(String(line)) {
-                        progress(value)
-                    }
-                }
-            }
-        }
+        process.standardError = stdoutPipe
 
         do {
             try process.run()
+            token?.attach(process)
         } catch {
             throw ArchiveError(
                 code: .engineFailure,
@@ -126,33 +153,59 @@ public final class ProcessArchiveService: ArchiveServiceProtocol, @unchecked Sen
             )
         }
 
+        while true {
+            let chunk = stdoutPipe.fileHandleForReading.availableData
+            if chunk.isEmpty { break }
+            diagnostics.append(chunk)
+            let text = String(decoding: chunk, as: UTF8.self)
+            for line in text.split(whereSeparator: \.isNewline) {
+                if let value = Self.parseProgress(String(line)) { progress(value) }
+            }
+        }
         process.waitUntilExit()
-        stdoutPipe.fileHandleForReading.readabilityHandler = nil
-
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-        let stderr = String(data: stderrData, encoding: .utf8) ?? ""
+        let stderrData = diagnostics.contents
+        let stdout = String(decoding: stderrData, as: UTF8.self)
+        let stderr = stdout
 
         if token?.isCancelled == true {
-            if request.operation == .extract, let baseline = extractionBaseline {
-                cleanupExtractArtifacts(outputPath: request.outputPath, baseline: baseline)
-            }
             throw ArchiveError(code: .engineFailure, message: "任务已取消。", engineExitCode: process.terminationStatus)
         }
 
         guard process.terminationStatus == 0 else {
-            if request.operation == .extract, let baseline = extractionBaseline {
-                cleanupExtractArtifacts(outputPath: request.outputPath, baseline: baseline)
-            }
             throw ArchiveErrorMapper.map(exitCode: process.terminationStatus, stderr: stderr, request: request)
         }
 
+        if staged {
+            let files = try fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)
+            var moved: [(URL, URL)] = []
+            do {
+                for file in files {
+                    if token?.isCancelled == true { throw ArchiveError(code: .engineFailure, message: "已取消") }
+                    var target = destination.appendingPathComponent(file.lastPathComponent)
+                    var index = 2
+                    while request.operation == .extract && fm.fileExists(atPath: target.path) {
+                        let suffix = file.pathExtension.isEmpty ? "" : "." + file.pathExtension
+                        target = destination.appendingPathComponent(file.deletingPathExtension().lastPathComponent + " (\(index))" + suffix)
+                        index += 1
+                    }
+                    try fm.moveItem(at: file, to: target)
+                    moved.append((file, target))
+                }
+            } catch {
+                for (file, target) in moved.reversed() { try? fm.moveItem(at: target, to: file) }
+                throw error
+            }
+        }
         progress(1.0)
-        return ArchiveExecutionResult(commandSummary: command.summary, stderr: stderr, stdout: stdout)
+        var summary = try ArchiveCommandBuilder.build(for: request).summary
+        if request.operation == .compress,
+           let match = stderr.firstMatchOfSizes(), match.0 > 0 {
+            summary += String(format: "\n压缩后占比 %.1f%%", 100 * match.1 / match.0)
+        }
+        return ArchiveExecutionResult(commandSummary: summary, stderr: stderr, stdout: stdout)
     }
 
-    private func resolveExecutablePath(fallback: String) -> String {
+    func resolveExecutablePath(fallback: String) -> String {
         Self.resolveExecutablePath(
             preferred: executableResolver(),
             fallback: fallback,
@@ -233,21 +286,6 @@ public final class ProcessArchiveService: ArchiveServiceProtocol, @unchecked Sen
         return values
     }
 
-    private func snapshotDirectory(_ path: String) -> Set<String> {
-        let url = URL(fileURLWithPath: path, isDirectory: true)
-        let items = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-        return Set(items)
-    }
-
-    private func cleanupExtractArtifacts(outputPath: String, baseline: Set<String>) {
-        let manager = FileManager.default
-        let currentItems = (try? manager.contentsOfDirectory(atPath: outputPath)) ?? []
-        for item in currentItems where !baseline.contains(item) {
-            let path = NSString(string: outputPath).appendingPathComponent(item)
-            try? manager.removeItem(atPath: path)
-        }
-    }
-
     private func validateOutputDirectoryWritable(_ path: String) throws {
         let manager = FileManager.default
         var isDirectory: ObjCBool = false
@@ -277,5 +315,30 @@ public final class ProcessArchiveService: ArchiveServiceProtocol, @unchecked Sen
             return nil
         }
         return min(max(value / 100.0, 0), 1)
+    }
+}
+
+private final class DiagnosticBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    var contents: Data { lock.withLock { data } }
+    func append(_ chunk: Data) {
+        lock.withLock {
+            data.append(chunk)
+            if data.count > 65536 { data = data.suffix(32768) }
+        }
+    }
+}
+
+private extension String {
+    func firstMatchOfSizes() -> (Double, Double)? {
+        func size(_ pattern: String) -> Double? {
+            guard let match = try? NSRegularExpression(pattern: pattern).firstMatch(in: self, range: NSRange(startIndex..., in: self)),
+                  let range = Range(match.range(at: 1), in: self) else { return nil }
+            return Double(self[range])
+        }
+        guard let input = size("([0-9]+) bytes \\("),
+              let output = size("Archive size: ([0-9]+)") else { return nil }
+        return (input, output)
     }
 }

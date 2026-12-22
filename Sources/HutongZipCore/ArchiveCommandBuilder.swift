@@ -10,7 +10,7 @@ public struct ArchiveCommand {
     }
 
     public var summary: String {
-        ([executable] + arguments).joined(separator: " ")
+        ([executable] + arguments.map { $0.hasPrefix("-p") ? "-p***" : $0 }).joined(separator: " ")
     }
 }
 
@@ -92,7 +92,7 @@ public enum ArchiveErrorMapper {
     public static func map(exitCode: Int32, stderr: String, request: ArchiveTaskRequest) -> ArchiveError {
         let lower = stderr.lowercased()
 
-        if lower.contains("wrong password") || lower.contains("can not open encrypted archive") {
+        if lower.contains("enter password") || lower.contains("wrong password") || lower.contains("can not open encrypted archive") {
             return ArchiveError(code: .wrongPassword, message: "密码错误。", engineExitCode: exitCode)
         }
         if lower.contains("not enough space") || lower.contains("no space left") {

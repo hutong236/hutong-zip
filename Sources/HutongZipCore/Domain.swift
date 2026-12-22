@@ -81,6 +81,8 @@ public enum TaskState: String, Codable, Sendable {
 }
 
 public struct ArchiveTaskRequest: Codable, Sendable {
+    // Optional for compatibility with records written before 1.4.
+    var ownerPID: Int32?
     public let operation: TaskOperation
     public let format: ArchiveFormat?
     public let inputPaths: [String]

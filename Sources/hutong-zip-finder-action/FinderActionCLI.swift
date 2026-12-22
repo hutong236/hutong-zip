@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import HutongZipCore
 
@@ -22,6 +23,34 @@ struct HutongZipFinderActionCLI {
             return
         }
 
+        if command == "dispatch", args.count >= 3 {
+            let paths = Array(args.dropFirst(2))
+            let jobs: [FinderJob]
+            switch args[1] {
+            case "zip": jobs = [FinderJob(.compressToZip, paths: paths)]
+            case "7z": jobs = [FinderJob(.compressTo7z, paths: paths)]
+            case "extract": jobs = paths.map { FinderJob(.extractHere, paths: [$0]) }
+            default: throw ArchiveError(code: .engineFailure, message: "未知操作")
+            }
+            var pending: [UUID: URL] = [:]
+            defer { for url in pending.values { try? FileManager.default.removeItem(at: url) } }
+            for job in jobs { pending[job.id] = try job.enqueue() }
+            let app = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            if NSRunningApplication.runningApplications(withBundleIdentifier: "com.hutong.zip").isEmpty {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = false
+                config.arguments = ["--finder"]
+                _ = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
+            }
+            let store = try SQLiteTaskStore(databasePath: AppGroupPaths.databaseURL().path)
+            for _ in 0..<150 {
+                for id in Array(pending.keys) where try store.task(id: id) != nil { pending[id] = nil }
+                if pending.isEmpty { return }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            throw ArchiveError(code: .engineFailure, message: "未收到任务确认，请检查 Hutong Zip 版本与任务列表。")
+        }
         let client = try FinderXPCClient()
 
         switch command {

@@ -5,6 +5,12 @@ public actor TaskOrchestrator {
     private let taskStore: TaskStore
 
     private var cancellationTokens: [UUID: CancellationToken] = [:]
+    private var queue: [UUID] = []
+    private var outputs: [UUID: String] = [:]
+    public func setPaused(_ paused: Bool, id: UUID) -> Bool {
+        cancellationTokens[id]?.setPaused(paused) ?? false
+    }
+    public func ownedIDs() -> Set<UUID> { Set(cancellationTokens.keys) }
     private var runtimeTasks: [UUID: Task<Void, Never>] = [:]
 
     public init(service: ArchiveServiceProtocol, taskStore: TaskStore) {
@@ -13,18 +19,25 @@ public actor TaskOrchestrator {
     }
 
     @discardableResult
-    public func submit(request: ArchiveTaskRequest) throws -> UUID {
-        let record = ArchiveTaskRecord(operation: request.operation, request: request)
+    public func submit(request original: ArchiveTaskRequest, id: UUID = UUID()) throws -> UUID {
+        if try taskStore.task(id: id) != nil { return id }
+        let request = try original.prepared(reserved: Set(outputs.values))
+        var persisted = request.copy(redact: true)
+        persisted.ownerPID = ProcessInfo.processInfo.processIdentifier
+        var record = ArchiveTaskRecord(id: id, operation: request.operation, request: persisted)
+        if request.password != nil { record.commandSummary = "password-required" }
         try taskStore.save(task: record)
         try taskStore.appendLog(taskID: record.id, entry: TaskLogEntry(
             message: "任务已创建：\(taskReadableTitle(request))；输入 \(inputSummary(request.inputPaths))；输出 \(request.outputPath)"
         ))
 
+        if request.operation == .compress { outputs[id] = request.resultURL.path }
         let token = CancellationToken()
         cancellationTokens[record.id] = token
 
+        queue.append(id)
         let runtime = Task.detached(priority: .userInitiated) { [self] in
-            await self.run(taskID: record.id, token: token)
+            await self.run(taskID: id, token: token, request: request)
         }
         runtimeTasks[record.id] = runtime
         return record.id
@@ -33,6 +46,12 @@ public actor TaskOrchestrator {
     public func cancel(taskID: UUID) async throws {
         if let token = cancellationTokens[taskID] {
             token.cancel()
+            await runtimeTasks[taskID]?.value
+            return
+        }
+        if let owner = try taskStore.task(id: taskID)?.request.ownerPID, owner > 0,
+           owner != ProcessInfo.processInfo.processIdentifier, kill(owner, 0) == 0 || errno == EPERM {
+            throw ArchiveError(code: .engineFailure, message: "请在启动任务的程序中取消。")
         }
         try markCanceledIfNeeded(taskID: taskID, message: "任务被用户取消。")
     }
@@ -44,6 +63,9 @@ public actor TaskOrchestrator {
         }
         guard record.state == .failed || record.state == .canceled else {
             throw ArchiveError(code: .engineFailure, message: "仅失败或取消任务可重试。")
+        }
+        guard record.commandSummary != "password-required" else {
+            throw ArchiveError(code: .wrongPassword, message: "请重新输入密码。")
         }
         return try submit(request: record.request)
     }
@@ -64,11 +86,13 @@ public actor TaskOrchestrator {
         guard let record = try taskStore.task(id: taskID) else {
             return
         }
-        if record.state == .running {
+        if record.state == .running || record.state == .pending {
             throw ArchiveError(code: .engineFailure, message: "运行中的任务不能清空，请先取消。")
         }
         cancellationTokens[taskID] = nil
         runtimeTasks[taskID] = nil
+        outputs[taskID] = nil
+        queue.removeAll { $0 == taskID }
         try taskStore.deleteTask(taskID: taskID)
     }
 
@@ -87,6 +111,7 @@ public actor TaskOrchestrator {
             if cancellationTokens[record.id] != nil || runtimeTasks[record.id] != nil {
                 continue
             }
+            if let owner = record.request.ownerPID, owner > 0, kill(owner, 0) == 0 || errno == EPERM { continue }
             try markCanceledIfNeeded(
                 taskID: record.id,
                 message: "检测到遗留运行任务，已自动标记为已取消。"
@@ -97,9 +122,13 @@ public actor TaskOrchestrator {
         return recoveredCount
     }
 
-    private func run(taskID: UUID, token: CancellationToken) async {
+    private func run(taskID: UUID, token: CancellationToken, request: ArchiveTaskRequest) async {
         do {
-            let request = try fetchTask(taskID: taskID).request
+            while runtimeTasks.count > 2 && !token.isCancelled &&
+                  !queue.prefix(2).contains(taskID) {
+                try await Task.sleep(nanoseconds: 150_000_000)
+            }
+            if token.isCancelled { try markCanceledIfNeeded(taskID: taskID, message: "已取消"); cleanup(taskID: taskID); return }
             try await transition(taskID: taskID, to: .running, message: "任务开始执行：\(taskReadableTitle(request))")
             let service = self.service
 
@@ -231,6 +260,8 @@ public actor TaskOrchestrator {
     private func cleanup(taskID: UUID) {
         cancellationTokens[taskID] = nil
         runtimeTasks[taskID] = nil
+        outputs[taskID] = nil
+        queue.removeAll { $0 == taskID }
     }
 
     private func markCanceledIfNeeded(taskID: UUID, message: String) throws {

@@ -15,6 +15,7 @@ public final class SQLiteTaskStore: TaskStore, @unchecked Sendable {
             throw ArchiveError(code: .engineFailure, message: "无法打开任务数据库。")
         }
         db = connection!
+        sqlite3_busy_timeout(db, 3000)
 
         try execute(sql: """
         CREATE TABLE IF NOT EXISTS tasks (

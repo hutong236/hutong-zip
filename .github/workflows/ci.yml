@@ -1,24 +1,61 @@
-name: ci
+name: macOS build and package
 
 on:
   push:
     branches: [master]
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
-    runs-on: macos-14
-    timeout-minutes: 20
-
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Swift Version
-        run: swift --version
-
-      - name: Build
-        run: swift build
-
-      - name: Test
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26 and install 7-Zip
+        run: |
+          set -euo pipefail
+          xcode=$(printf '%s\n' /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          swift --version
+          brew list --versions 7zip || brew install 7zip
+          echo "$(brew --prefix 7zip)/bin" >> "$GITHUB_PATH"
+      - name: Check version
+        id: version
+        run: |
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          fi
+          echo "number=$version" >> "$GITHUB_OUTPUT"
+      - name: Run Swift tests
         run: swift test
+      - name: Package and verify application
+        run: bash scripts/package_app.sh
+      - name: Test packaged CLI and generate checksum
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          set -euo pipefail
+          cd "dist/$VERSION"
+          shasum -a 256 HutongZip.app.tgz > HutongZip.app.tgz.sha256
+          tar -xzf HutongZip.app.tgz -C "$RUNNER_TEMP"
+          cd "$GITHUB_WORKSPACE"
+          app="$RUNNER_TEMP/HutongZip.app"
+          codesign --verify --deep --strict "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
+          BIN="$app/Contents/MacOS/hutong-zip-cli" WORKDIR="$RUNNER_TEMP/hz-smoke" SAMPLE_MB=32 SPLIT_MB=8 bash scripts/acceptance_smoke.sh
+      - name: Upload macOS package
+        uses: actions/upload-artifact@v4
+        with:
+          name: HutongZip-${{ steps.version.outputs.number }}-macOS-${{ runner.arch }}-${{ github.run_number }}
+          path: |
+            dist/*/HutongZip.app.tgz
+            dist/*/HutongZip.app.tgz.sha256
+          if-no-files-found: error
+          retention-days: 30
